@@ -7,7 +7,7 @@ use warp_features::FeatureFlag;
 use warp_multi_agent_api as api;
 
 use super::convert_to::convert_input;
-use super::{RequestParams, ResponseStream};
+use super::{RequestParams, ResponseStream, local_agent};
 use crate::ai::agent::redaction;
 use crate::ai::blocklist::video_recording_enabled;
 use crate::server::server_api::{AIApiError, ServerApi};
@@ -20,6 +20,7 @@ pub async fn generate_multi_agent_output(
     team_scope: RequestTeamScope,
     cancellation_rx: futures::channel::oneshot::Receiver<()>,
 ) -> Result<ResponseStream, ConvertToAPITypeError> {
+    let local_agent_target = params.local_agent_target.clone();
     let supported_tools = params
         .supported_tools_override
         .take()
@@ -149,6 +150,40 @@ pub async fn generate_multi_agent_output(
             .map(|suggestions| suggestions.into()),
         mcp_context: params.mcp_context.map(Into::into),
     };
+
+    if server_api.ai_requests_blocked() {
+        let (tx, rx) = async_channel::unbounded();
+        let result = match local_agent_target {
+            Some(target) => {
+                // Dropping the turn future is what cancels the endpoint request, so a
+                // cancelled turn ends here instead of waiting for the model to answer.
+                match futures::future::select(
+                    Box::pin(local_agent::generate(&target, &request)),
+                    cancellation_rx,
+                )
+                .await
+                {
+                    futures::future::Either::Left((result, _)) => result,
+                    futures::future::Either::Right(_) => return Ok(Box::pin(rx)),
+                }
+            }
+            None => Err(AIApiError::Other(anyhow::anyhow!(
+                "Agent Mode needs a custom inference endpoint with an OpenAI-compatible model. \
+                 Add one under Settings → Warp Agent → Custom Inference."
+            ))),
+        };
+        match result {
+            Ok(events) => {
+                for event in events {
+                    let _ = tx.send(Ok(event)).await;
+                }
+            }
+            Err(error) => {
+                let _ = tx.send(Err(Arc::new(error))).await;
+            }
+        }
+        return Ok(Box::pin(rx));
+    }
 
     #[cfg(not(target_family = "wasm"))]
     let on_dispatch = params

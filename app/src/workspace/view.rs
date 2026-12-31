@@ -23702,6 +23702,11 @@ impl Workspace {
         if *ai_settings.can_use_warp_credits_for_fallback.value() {
             context.set.insert(flags::WARP_CREDIT_FALLBACK_FLAG);
         }
+        if *ai_settings.block_warp_server_ai_requests.value() {
+            context
+                .set
+                .insert(flags::BLOCK_WARP_SERVER_AI_REQUESTS_FLAG);
+        }
         if *session_settings.show_model_selectors_in_prompt.value() {
             context
                 .set

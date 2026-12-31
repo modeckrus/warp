@@ -22,6 +22,7 @@ use warp_features::FeatureFlag;
 use warpui::r#async::FutureExt;
 use warpui::{AppContext, Entity, ModelContext, ModelHandle, SingletonEntity};
 
+use super::custom_endpoint_next_command::{self, CustomNextCommandTarget};
 use super::generate_ai_input_suggestions::{
     GenerateAIInputSuggestionsRequest, GenerateAIInputSuggestionsResponseV2, NextCommandContext,
     create_generate_ai_input_suggestions_request, get_context_messages,
@@ -62,8 +63,38 @@ const NUM_ADDITIONAL_PREV_COMMAND_CONTEXT_LLM: usize = 2;
 const ARG_GENERATOR_VALIDATION_TIMEOUT: Duration = Duration::from_millis(150);
 
 pub fn is_next_command_enabled(app: &warpui::AppContext) -> bool {
-    AISettings::as_ref(app).is_intelligent_autosuggestions_enabled(app)
+    let ai_settings = AISettings::as_ref(app);
+    if *ai_settings.block_warp_server_ai_requests {
+        // Warp's servers are off the table, so only a custom endpoint can serve these.
+        return *ai_settings.intelligent_autosuggestions_enabled_internal
+            && custom_endpoint_next_command::is_enabled(app);
+    }
+    // A custom endpoint serves these requests directly, so the Warp account, billing policy,
+    // and Active AI gates that the server-backed path requires don't apply.
+    if *ai_settings.intelligent_autosuggestions_enabled_internal
+        && custom_endpoint_next_command::is_enabled(app)
+    {
+        return true;
+    }
+    ai_settings.is_intelligent_autosuggestions_enabled(app)
         && UserWorkspaces::as_ref(app).is_next_command_enabled()
+}
+
+/// Asks the custom endpoint when one is configured, and warp-server otherwise.
+async fn request_next_command_suggestion(
+    server_api: &ServerApi,
+    custom_target: Option<&CustomNextCommandTarget>,
+    request: &GenerateAIInputSuggestionsRequest,
+    team_scope: RequestTeamScope,
+) -> Result<GenerateAIInputSuggestionsResponseV2, AIApiError> {
+    match custom_target {
+        Some(target) => custom_endpoint_next_command::generate(target, request).await,
+        None => {
+            server_api
+                .generate_ai_input_suggestions(request, team_scope)
+                .await
+        }
+    }
 }
 
 #[derive(Clone, Default, PartialEq)]
@@ -97,7 +128,7 @@ impl NextCommandSuggestionState {
             NextCommandSuggestionState::Ready { response, .. } => {
                 let command = &response.most_likely_action;
                 // If AI accidentally returned JSON instead of a plain string for the most likely action, don't use it.
-                if command.starts_with('{') {
+                if command.trim().is_empty() || command.starts_with('{') {
                     return None;
                 }
                 Some(command)
@@ -361,7 +392,7 @@ impl NextCommandModel {
         let cached_next_command_context = self.cached_zerostate_next_command_context.clone();
         let team_scope =
             RequestTeamScope::from_scope(&self.ai_controller.as_ref(ctx).team_context(ctx));
-
+        let custom_target = custom_endpoint_next_command::resolve(ctx);
         let completion_context = completer_data.completion_session_context(ctx);
         // This is only needed if we have a prefix.
         let reverse_chronological_potential_autosuggestions = if let Some(prefix) = &prefix {
@@ -470,9 +501,13 @@ impl NextCommandModel {
                     // For zero-state next command suggestions, return the result immediately.
                     let Some(prefix) = prefix else {
                         return (
-                            server_api
-                                .generate_ai_input_suggestions(&request, team_scope)
-                                .await,
+                            request_next_command_suggestion(
+                                &server_api,
+                                custom_target.as_ref(),
+                                &request,
+                                team_scope,
+                            )
+                            .await,
                             request,
                             true,
                             false,
@@ -546,9 +581,13 @@ impl NextCommandModel {
                     };
 
                     // Only if we have no commands from history and no completions, use the LLM to generate a partial suggestion.
-                    let response = server_api
-                        .generate_ai_input_suggestions(&request, team_scope)
-                        .await;
+                    let response = request_next_command_suggestion(
+                        &server_api,
+                        custom_target.as_ref(),
+                        &request,
+                        team_scope,
+                    )
+                    .await;
                     (
                         response,
                         request,
@@ -581,6 +620,9 @@ impl NextCommandModel {
         }
         match result {
             Ok(response) => {
+                if response.most_likely_action.trim().is_empty() {
+                    return;
+                }
                 if let Some(prefix) = &request.prefix {
                     if !response.most_likely_action.starts_with(prefix) {
                         // This is not expected to happen because the server applies its own filtering,

@@ -78,6 +78,7 @@ use super::{
     ToggleSettingActionPair, editor_text_colors, flags,
 };
 use crate::ai::AIRequestUsageModel;
+use crate::ai::agent::local_agent;
 #[cfg(not(target_family = "wasm"))]
 use crate::ai::aws_credentials::refresh_local_chain_aws_credentials;
 use crate::ai::blocklist::agent_view::agent_input_footer::editor::{
@@ -88,6 +89,7 @@ use crate::ai::execution_profiles::profiles::AIExecutionProfilesModel;
 #[cfg(not(target_family = "wasm"))]
 use crate::ai::geap_credentials::force_refresh_geap_credentials;
 use crate::ai::llms::{LLMPreferences, is_using_api_key_for_provider};
+use crate::ai::predict::custom_endpoint_next_command;
 use crate::editor::{
     EditorOptions, EditorView, Event as EditorEvent, PropagateAndNoOpNavigationKeys,
     SingleLineEditorOptions, TextColors, TextOptions,
@@ -99,14 +101,16 @@ use crate::server::telemetry::{
 use crate::settings::{
     AIAutoDetectionEnabled, AICommandDenylist, AISettings, AISettingsChangedEvent,
     AgentModeQuerySuggestionsEnabled, AutoApproveBypassesCommandDenylist, AwsBedrockAutoLogin,
-    AwsBedrockCredentialsEnabled, CanUseWarpCreditsForFallback, EnableAiCommandSearchHashTrigger,
-    GeminiEnterpriseCredentialsEnabled, GitOperationsAutogenEnabled, IncludeAgentCommandsInHistory,
-    InputSettings, IntelligentAutosuggestionsEnabled, LongRunningCommandSubmissionMode,
-    NLDInTerminalEnabled, NaturalLanguageAutosuggestionsEnabled, OrchestrationMessageDisplayMode,
-    PromptSubmissionMode, SharedBlockTitleGenerationEnabled,
-    ShouldRenderUseAgentToolbarForUserCommands, ShouldShowOzUpdatesInZeroState, ShowAgentTips,
-    ShowConversationHistory, ShowHintText, ThinkingDisplayMode, VOICE_INPUT_LANGUAGES,
-    VoiceInputEnabled, VoiceInputLanguage, VoiceInputToggleKey,
+    AwsBedrockCredentialsEnabled, BlockWarpServerAiRequests, CanUseWarpCreditsForFallback,
+    EnableAiCommandSearchHashTrigger, GeminiEnterpriseCredentialsEnabled,
+    GitOperationsAutogenEnabled, IncludeAgentCommandsInHistory, InputSettings,
+    IntelligentAutosuggestionsEnabled, LocalAgentModelConfigKey, LongRunningCommandSubmissionMode,
+    NLDInTerminalEnabled, NaturalLanguageAutosuggestionsEnabled, NextCommandCustomModelConfigKey,
+    NextCommandCustomProviderEnabled, OrchestrationMessageDisplayMode, PromptSubmissionMode,
+    SharedBlockTitleGenerationEnabled, ShouldRenderUseAgentToolbarForUserCommands,
+    ShouldShowOzUpdatesInZeroState, ShowAgentTips, ShowConversationHistory, ShowHintText,
+    ThinkingDisplayMode, VOICE_INPUT_LANGUAGES, VoiceInputEnabled, VoiceInputLanguage,
+    VoiceInputToggleKey,
 };
 use crate::util::bindings;
 use crate::view_components::action_button::{
@@ -121,6 +125,8 @@ const AI_SETTINGS_DROPDOWN_WIDTH: f32 = 250.;
 const AI_SETTINGS_DROPDOWN_MAX_HEIGHT: f32 = 250.;
 
 const NEXT_COMMAND_DESCRIPTION: &str = "Let AI suggest the next command to run based on your command history, outputs, and common workflows.";
+const BLOCK_WARP_SERVER_AI_REQUESTS_DESCRIPTION: &str = "Refuses every AI request that would go to Warp's servers — agent mode, suggestions, voice, and cloud agents — so only your custom inference endpoints serve AI features.";
+const NEXT_COMMAND_CUSTOM_PROVIDER_DESCRIPTION: &str = "Generates the gray Next Command suggestions with one of your custom inference endpoints instead of Warp's servers, so it works without a Warp account or credits.";
 const PROMPT_SUGGESTIONS_DESCRIPTION: &str = "Let AI suggest natural language prompts, as inline banners in the input, based on recent commands and their outputs.";
 const SUGGESTED_CODE_BANNERS_DESCRIPTION: &str = "Let AI suggest code diffs and queries as inline banners in the blocklist, based on recent commands and their outputs.";
 const NATURAL_LANGUAGE_AUTOSUGGESTIONS: &str =
@@ -566,6 +572,20 @@ pub fn init_actions_from_parent_view<T: Action + Clone>(
     ToggleSettingActionPair::add_toggle_setting_action_pairs_as_bindings(
         vec![
             ToggleSettingActionPair::new(
+                "AI requests to Warp's servers",
+                builder(SettingsAction::WarpAgent(
+                    WarpAgentPageAction::ToggleBlockWarpServerAiRequests,
+                )),
+                context,
+                flags::BLOCK_WARP_SERVER_AI_REQUESTS_FLAG,
+            )
+            .with_group(bindings::BindingGroup::WarpAi),
+        ],
+        app,
+    );
+    ToggleSettingActionPair::add_toggle_setting_action_pairs_as_bindings(
+        vec![
+            ToggleSettingActionPair::new(
                 "Warp credit fallback",
                 builder(SettingsAction::WarpAgent(
                     WarpAgentPageAction::ToggleCanUseWarpCreditsForFallback,
@@ -660,6 +680,8 @@ pub struct WarpAgentPageView {
     agent_toolbar_inline_editor: ViewHandle<AgentToolbarInlineEditor>,
 
     thinking_display_mode_dropdown: ViewHandle<Dropdown<WarpAgentPageAction>>,
+    next_command_custom_model_dropdown: ViewHandle<Dropdown<WarpAgentPageAction>>,
+    local_agent_model_dropdown: ViewHandle<Dropdown<WarpAgentPageAction>>,
     orchestration_message_display_mode_dropdown: ViewHandle<Dropdown<WarpAgentPageAction>>,
     default_prompt_submission_mode_dropdown: ViewHandle<Dropdown<WarpAgentPageAction>>,
     lrc_submission_mode_dropdown: ViewHandle<Dropdown<WarpAgentPageAction>>,
@@ -788,6 +810,9 @@ impl WarpAgentPageView {
                 );
             });
         }
+        let next_command_custom_model_dropdown =
+            Self::create_next_command_custom_model_dropdown(ctx);
+        let local_agent_model_dropdown = Self::create_local_agent_model_dropdown(ctx);
         let orchestration_message_display_mode_dropdown =
             OtherAIWidget::create_orchestration_message_display_mode_dropdown(ctx);
         {
@@ -1222,6 +1247,8 @@ impl WarpAgentPageView {
             local_only_icon_tooltip_states: Default::default(),
             agent_toolbar_inline_editor,
             thinking_display_mode_dropdown,
+            next_command_custom_model_dropdown,
+            local_agent_model_dropdown,
             orchestration_message_display_mode_dropdown,
             default_prompt_submission_mode_dropdown,
             lrc_submission_mode_dropdown,
@@ -1509,6 +1536,101 @@ impl WarpAgentPageView {
                 });
             }
         }
+
+        self.sync_next_command_custom_model_dropdown(ctx);
+        self.sync_local_agent_model_dropdown(ctx);
+    }
+
+    fn next_command_custom_model_items(ctx: &AppContext) -> Vec<DropdownItem<WarpAgentPageAction>> {
+        custom_endpoint_next_command::available_models(ctx)
+            .into_iter()
+            .map(|(config_key, label)| {
+                DropdownItem::new(
+                    label,
+                    WarpAgentPageAction::SetNextCommandCustomModel(config_key),
+                )
+            })
+            .collect()
+    }
+
+    fn create_next_command_custom_model_dropdown(
+        ctx: &mut ViewContext<Self>,
+    ) -> ViewHandle<Dropdown<WarpAgentPageAction>> {
+        let items = Self::next_command_custom_model_items(ctx);
+        let selected = AISettings::as_ref(ctx)
+            .next_command_custom_model_config_key
+            .value()
+            .clone();
+        ctx.add_typed_action_view(|ctx| {
+            let mut dropdown = Dropdown::new(ctx);
+            dropdown.set_top_bar_max_width(AI_SETTINGS_DROPDOWN_WIDTH);
+            dropdown.set_menu_width(AI_SETTINGS_DROPDOWN_WIDTH, ctx);
+            dropdown.set_menu_max_height(AI_SETTINGS_DROPDOWN_MAX_HEIGHT, ctx);
+            dropdown.add_items(items, ctx);
+            dropdown.set_selected_by_action(
+                WarpAgentPageAction::SetNextCommandCustomModel(selected),
+                ctx,
+            );
+            dropdown
+        })
+    }
+
+    fn local_agent_model_items(ctx: &AppContext) -> Vec<DropdownItem<WarpAgentPageAction>> {
+        local_agent::available_models(ctx)
+            .into_iter()
+            .map(|(config_key, label)| {
+                DropdownItem::new(label, WarpAgentPageAction::SetLocalAgentModel(config_key))
+            })
+            .collect()
+    }
+
+    fn create_local_agent_model_dropdown(
+        ctx: &mut ViewContext<Self>,
+    ) -> ViewHandle<Dropdown<WarpAgentPageAction>> {
+        let items = Self::local_agent_model_items(ctx);
+        let selected = AISettings::as_ref(ctx)
+            .local_agent_model_config_key
+            .value()
+            .clone();
+        ctx.add_typed_action_view(|ctx| {
+            let mut dropdown = Dropdown::new(ctx);
+            dropdown.set_top_bar_max_width(AI_SETTINGS_DROPDOWN_WIDTH);
+            dropdown.set_menu_width(AI_SETTINGS_DROPDOWN_WIDTH, ctx);
+            dropdown.set_menu_max_height(AI_SETTINGS_DROPDOWN_MAX_HEIGHT, ctx);
+            dropdown.add_items(items, ctx);
+            dropdown.set_selected_by_action(WarpAgentPageAction::SetLocalAgentModel(selected), ctx);
+            dropdown
+        })
+    }
+
+    fn sync_local_agent_model_dropdown(&mut self, ctx: &mut ViewContext<Self>) {
+        let items = Self::local_agent_model_items(ctx);
+        let selected = AISettings::as_ref(ctx)
+            .local_agent_model_config_key
+            .value()
+            .clone();
+        self.local_agent_model_dropdown
+            .update(ctx, |dropdown, ctx| {
+                dropdown.set_items(items, ctx);
+                dropdown
+                    .set_selected_by_action(WarpAgentPageAction::SetLocalAgentModel(selected), ctx);
+            });
+    }
+
+    fn sync_next_command_custom_model_dropdown(&mut self, ctx: &mut ViewContext<Self>) {
+        let items = Self::next_command_custom_model_items(ctx);
+        let selected = AISettings::as_ref(ctx)
+            .next_command_custom_model_config_key
+            .value()
+            .clone();
+        self.next_command_custom_model_dropdown
+            .update(ctx, |dropdown, ctx| {
+                dropdown.set_items(items, ctx);
+                dropdown.set_selected_by_action(
+                    WarpAgentPageAction::SetNextCommandCustomModel(selected),
+                    ctx,
+                );
+            });
     }
 
     fn create_custom_endpoint_edit_buttons(
@@ -2376,7 +2498,11 @@ impl WarpAgentPageView {
                     }
                 },
             ),
-            vec![Box::new(ApiKeysWidget::new(ctx))],
+            vec![
+                Box::new(ApiKeysWidget::new(ctx)),
+                Box::new(NextCommandCustomProviderWidget::default()),
+                Box::new(BlockWarpServerAiRequestsWidget::default()),
+            ],
         ));
 
         categories.push(Category::new(
@@ -2584,6 +2710,10 @@ pub enum WarpAgentPageAction {
 
     // Custom inference
     OpenAddCustomEndpointModal,
+    ToggleNextCommandCustomProvider,
+    ToggleBlockWarpServerAiRequests,
+    SetNextCommandCustomModel(String),
+    SetLocalAgentModel(String),
     OpenEditCustomEndpointModal(usize),
     ConnectGrokSubscription,
     CancelGrokSubscriptionConnect,
@@ -2682,6 +2812,48 @@ impl TypedActionView for WarpAgentPageView {
                         log::warn!("Failed to set value for Next Command setting: {e:?}");
                     }
                 }
+                ctx.notify();
+            }
+            WarpAgentPageAction::ToggleNextCommandCustomProvider => {
+                if let Err(e) = AISettings::handle(ctx).update(ctx, |settings, ctx| {
+                    settings
+                        .next_command_custom_provider_enabled
+                        .toggle_and_save_value(ctx)
+                }) {
+                    log::warn!("Failed to set value for custom Next Command provider: {e:?}");
+                }
+                ctx.notify();
+            }
+            WarpAgentPageAction::ToggleBlockWarpServerAiRequests => {
+                if let Err(e) = AISettings::handle(ctx).update(ctx, |settings, ctx| {
+                    settings
+                        .block_warp_server_ai_requests
+                        .toggle_and_save_value(ctx)
+                }) {
+                    log::warn!("Failed to set value for blocking Warp server AI requests: {e:?}");
+                }
+                ctx.notify();
+            }
+            WarpAgentPageAction::SetNextCommandCustomModel(config_key) => {
+                let config_key = config_key.clone();
+                AISettings::handle(ctx).update(ctx, |settings, ctx| {
+                    report_if_error!(
+                        settings
+                            .next_command_custom_model_config_key
+                            .set_value(config_key, ctx)
+                    );
+                });
+                ctx.notify();
+            }
+            WarpAgentPageAction::SetLocalAgentModel(config_key) => {
+                let config_key = config_key.clone();
+                AISettings::handle(ctx).update(ctx, |settings, ctx| {
+                    report_if_error!(
+                        settings
+                            .local_agent_model_config_key
+                            .set_value(config_key, ctx)
+                    );
+                });
                 ctx.notify();
             }
             WarpAgentPageAction::TogglePromptSuggestions => {
@@ -3434,6 +3606,122 @@ impl SettingsWidget for NextCommandWidget {
                 NEXT_COMMAND_DESCRIPTION,
                 is_toggleable,
                 app,
+            ))
+            .finish()
+    }
+}
+
+#[derive(Default)]
+struct NextCommandCustomProviderWidget {
+    toggle: SwitchStateHandle,
+}
+
+impl SettingsWidget for NextCommandCustomProviderWidget {
+    type View = WarpAgentPageView;
+
+    fn search_terms(&self) -> &str {
+        "custom inference endpoint next command suggestions provider model openai compatible own api key"
+    }
+
+    fn should_render(&self, app: &AppContext) -> bool {
+        !custom_endpoint_next_command::available_models(app).is_empty()
+    }
+
+    fn render(
+        &self,
+        view: &Self::View,
+        appearance: &Appearance,
+        app: &AppContext,
+    ) -> Box<dyn Element> {
+        let is_enabled = *AISettings::as_ref(app).next_command_custom_provider_enabled;
+
+        Flex::column()
+            .with_child(
+                render_ai_setting_toggle::<NextCommandCustomProviderEnabled>(
+                    "Use a custom endpoint for Next Command",
+                    WarpAgentPageAction::ToggleNextCommandCustomProvider,
+                    is_enabled,
+                    true,
+                    self.toggle.clone(),
+                    &view.local_only_icon_tooltip_states,
+                    app,
+                ),
+            )
+            .with_child(render_ai_setting_description(
+                NEXT_COMMAND_CUSTOM_PROVIDER_DESCRIPTION,
+                true,
+                app,
+            ))
+            .with_child(render_dropdown_item(
+                appearance,
+                "Next Command model",
+                Some("The custom endpoint model that generates the suggestions."),
+                None,
+                LocalOnlyIconState::for_setting(
+                    NextCommandCustomModelConfigKey::storage_key(),
+                    NextCommandCustomModelConfigKey::sync_to_cloud(),
+                    &mut view.local_only_icon_tooltip_states.borrow_mut(),
+                    app,
+                ),
+                (!is_enabled).then(|| appearance.theme().disabled_ui_text_color()),
+                &view.next_command_custom_model_dropdown,
+            ))
+            .finish()
+    }
+}
+
+#[derive(Default)]
+struct BlockWarpServerAiRequestsWidget {
+    toggle: SwitchStateHandle,
+}
+
+impl SettingsWidget for BlockWarpServerAiRequestsWidget {
+    type View = WarpAgentPageView;
+
+    fn search_terms(&self) -> &str {
+        "block warp servers ai requests custom inference endpoint privacy offline no telemetry"
+    }
+
+    fn should_render(&self, _app: &AppContext) -> bool {
+        true
+    }
+
+    fn render(
+        &self,
+        view: &Self::View,
+        appearance: &Appearance,
+        app: &AppContext,
+    ) -> Box<dyn Element> {
+        let is_enabled = *AISettings::as_ref(app).block_warp_server_ai_requests;
+
+        Flex::column()
+            .with_child(render_ai_setting_toggle::<BlockWarpServerAiRequests>(
+                "Never send AI requests to Warp's servers",
+                WarpAgentPageAction::ToggleBlockWarpServerAiRequests,
+                is_enabled,
+                true,
+                self.toggle.clone(),
+                &view.local_only_icon_tooltip_states,
+                app,
+            ))
+            .with_child(render_ai_setting_description(
+                BLOCK_WARP_SERVER_AI_REQUESTS_DESCRIPTION,
+                true,
+                app,
+            ))
+            .with_child(render_dropdown_item(
+                appearance,
+                "Agent Mode model",
+                Some("The custom endpoint model that runs Agent Mode."),
+                None,
+                LocalOnlyIconState::for_setting(
+                    LocalAgentModelConfigKey::storage_key(),
+                    LocalAgentModelConfigKey::sync_to_cloud(),
+                    &mut view.local_only_icon_tooltip_states.borrow_mut(),
+                    app,
+                ),
+                (!is_enabled).then(|| appearance.theme().disabled_ui_text_color()),
+                &view.local_agent_model_dropdown,
             ))
             .finish()
     }

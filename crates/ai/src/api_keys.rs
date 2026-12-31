@@ -1,6 +1,5 @@
 use std::collections::{HashMap, HashSet};
 use std::fmt;
-use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 use std::time::{Duration, SystemTime};
 
 #[cfg(not(target_family = "wasm"))]
@@ -368,45 +367,17 @@ impl schemars::JsonSchema for CustomEndpointDefinitions {
     }
 }
 
+/// Local model servers (ollama, llama.cpp, basalt, ...) are commonly reached over plain HTTP on
+/// loopback or a LAN address, so both schemes and local hosts are accepted here.
 pub fn validate_custom_endpoint_url(value: &str) -> Result<(), &'static str> {
     let parsed = Url::parse(value).map_err(|_| "Invalid URL")?;
-    if parsed.scheme() != "https" {
-        return Err("URL must use HTTPS");
+    if !matches!(parsed.scheme(), "https" | "http") {
+        return Err("URL must use HTTP or HTTPS");
     }
-    let Some(host) = parsed.host_str().filter(|host| !host.is_empty()) else {
+    if parsed.host_str().is_none_or(|host| host.is_empty()) {
         return Err("URL must include a host");
-    };
-    if is_restricted_host(host) {
-        return Err("URL must not use a local or private host");
     }
     Ok(())
-}
-
-fn is_restricted_host(host: &str) -> bool {
-    let host = host
-        .strip_prefix('[')
-        .and_then(|host| host.strip_suffix(']'))
-        .unwrap_or(host);
-    host.eq_ignore_ascii_case("localhost") || host.parse::<IpAddr>().is_ok_and(is_restricted_ip)
-}
-
-fn is_restricted_ip(ip: IpAddr) -> bool {
-    match ip {
-        IpAddr::V4(ip) => is_restricted_ipv4(ip),
-        IpAddr::V6(ip) => is_restricted_ipv6(ip),
-    }
-}
-
-fn is_restricted_ipv4(ip: Ipv4Addr) -> bool {
-    ip.is_loopback() || ip.is_unspecified() || ip.is_private() || ip.is_link_local()
-}
-
-fn is_restricted_ipv6(ip: Ipv6Addr) -> bool {
-    ip.is_loopback()
-        || ip.is_unspecified()
-        || ip.segments()[0] & 0xfe00 == 0xfc00
-        || ip.segments()[0] & 0xffc0 == 0xfe80
-        || ip.to_ipv4_mapped().is_some_and(is_restricted_ipv4)
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize, schemars::JsonSchema)]
@@ -1120,8 +1091,8 @@ impl ApiKeyManager {
     /// to map a `ModelConfig.{base,coding,cli_agent,computer_use_agent}` selection back to a
     /// user-provided endpoint, so it MUST be the same UUID we store locally.
     ///
-    /// Returns `None` when custom models should not be included or no endpoint has both a
-    /// non-empty URL and API key.
+    /// Returns `None` when custom models should not be included or no endpoint has a non-empty
+    /// URL. Endpoints without an API key are included so local servers stay usable.
     pub fn custom_model_providers_for_request(
         &self,
         include_custom_models: bool,
@@ -1134,7 +1105,7 @@ impl ApiKeyManager {
             .custom_endpoints
             .resolved
             .iter()
-            .filter(|endpoint| !endpoint.url.trim().is_empty() && !endpoint.api_key.is_empty())
+            .filter(|endpoint| !endpoint.url.trim().is_empty())
             .map(
                 |endpoint| api::request::settings::custom_model_providers::CustomModelProvider {
                     base_url: endpoint.url.clone(),

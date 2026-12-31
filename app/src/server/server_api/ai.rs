@@ -2854,6 +2854,9 @@ impl AIClient for ServerApi {
         // TODO: use relevant context from RequestContext and deprecate usage of ai_execution_context
         _ai_execution_context: Option<WarpAiExecutionContext>,
     ) -> Result<Vec<AIGeneratedCommand>, GenerateCommandsFromNaturalLanguageError> {
+        if self.ai_requests_blocked() {
+            return Err(GenerateCommandsFromNaturalLanguageError::Other);
+        }
         let default_err = GenerateCommandsFromNaturalLanguageError::Other;
 
         let variables = GenerateCommandsVariables {
@@ -2893,6 +2896,9 @@ impl AIClient for ServerApi {
         // TODO: use relevant context from RequestContext and deprecate usage of ai_execution_context
         _ai_execution_context: Option<WarpAiExecutionContext>,
     ) -> anyhow::Result<GenerateDialogueResult> {
+        if self.ai_requests_blocked() {
+            anyhow::bail!("AI requests to Warp's servers are disabled in settings");
+        }
         let graphql_transcript: Vec<TranscriptPartGraphql> = transcript
             .into_iter()
             .map(|part| TranscriptPartGraphql {
@@ -2945,6 +2951,9 @@ impl AIClient for ServerApi {
         &self,
         command: String,
     ) -> Result<GeneratedCommandMetadata, GeneratedCommandMetadataError> {
+        if self.ai_requests_blocked() {
+            return Err(GeneratedCommandMetadataError::Other);
+        }
         let default_err = GeneratedCommandMetadataError::Other;
         let variables = GenerateMetadataForCommandVariables {
             input: GenerateMetadataForCommandInput { command },
@@ -3261,6 +3270,9 @@ impl AIClient for ServerApi {
         embedding_config: EmbeddingConfig,
         nodes: Vec<IntermediateNode>,
     ) -> anyhow::Result<HashMap<NodeHash, bool>> {
+        if self.ai_requests_blocked() {
+            anyhow::bail!("AI requests to Warp's servers are disabled in settings");
+        }
         let nodes = nodes
             .into_iter()
             .map(|node| MerkleTreeNode {
@@ -3301,6 +3313,9 @@ impl AIClient for ServerApi {
         root_hash: NodeHash,
         repo_metadata: RepoMetadata,
     ) -> anyhow::Result<HashMap<ContentHash, bool>> {
+        if self.ai_requests_blocked() {
+            anyhow::bail!("AI requests to Warp's servers are disabled in settings");
+        }
         let variables = GenerateCodeEmbeddingsVariables {
             input: GenerateCodeEmbeddingsInput {
                 embedding_config: embedding_config.into(),
@@ -3373,6 +3388,9 @@ impl AIClient for ServerApi {
         metadata: HashMap<String, String>,
         team_scope: RequestTeamScope,
     ) -> anyhow::Result<AmbientAgentTaskId, anyhow::Error> {
+        if self.ai_requests_blocked() {
+            anyhow::bail!("AI requests to Warp's servers are disabled in settings");
+        }
         if let Some(config) = &config {
             if let Some(worker_host) = &config.worker_host {
                 tracing::Span::current().record("config.worker_host", worker_host);
@@ -3430,6 +3448,9 @@ impl AIClient for ServerApi {
         config: AgentConfigSnapshot,
         team_scope: RequestTeamScope,
     ) -> anyhow::Result<LocalAgentTaskOutput> {
+        if self.ai_requests_blocked() {
+            anyhow::bail!("AI requests to Warp's servers are disabled in settings");
+        }
         let variables = CreateAgentTaskVariables {
             input: CreateAgentTaskInput {
                 local_github_contract_version: Some(1),
@@ -3472,6 +3493,9 @@ impl AIClient for ServerApi {
         session_debug_until: Option<DateTime<Utc>>,
         debug_agent_active: Option<bool>,
     ) -> anyhow::Result<(), anyhow::Error> {
+        if self.ai_requests_blocked() {
+            anyhow::bail!("AI requests to Warp's servers are disabled in settings");
+        }
         let variables = UpdateAgentTaskVariables {
             input: UpdateAgentTaskInput {
                 task_id: task_id.to_string().into(),
@@ -3772,6 +3796,9 @@ impl AIClient for ServerApi {
         &self,
         server_conversation_token: ServerConversationToken,
     ) -> anyhow::Result<SerializedBlock, anyhow::Error> {
+        if self.ai_requests_blocked() {
+            anyhow::bail!("AI requests to Warp's servers are disabled in settings");
+        }
         let conversation_id = server_conversation_token.as_str();
         // Make sure to use `SerializedBlock::from_json` to correctly handle the serialized
         // command and output grid contents.
@@ -4472,6 +4499,9 @@ impl AIClient for ServerApi {
         &self,
         request: GenerateCodeReviewContentRequest,
     ) -> Result<GenerateCodeReviewContentResponse, anyhow::Error> {
+        if self.ai_requests_blocked() {
+            anyhow::bail!("AI requests to Warp's servers are disabled in settings");
+        }
         let auth_token = self.get_or_refresh_access_token().await?;
         let request_builder = self.base_client.http_client().post(format!(
             "{}/ai/generate_code_review_content",
@@ -4894,6 +4924,9 @@ impl StoreClient for ServerApi {
         root_hash: NodeHash,
         repo_metadata: RepoMetadata,
     ) -> Result<bool, full_source_code_embedding::Error> {
+        if self.ai_requests_blocked() {
+            return Err(anyhow!("AI requests to Warp's servers are disabled in settings").into());
+        }
         let variables = PopulateMerkleTreeCacheVariables {
             embedding_config: embedding_config.into(),
             root_hash: root_hash.into(),
@@ -4921,6 +4954,9 @@ impl StoreClient for ServerApi {
         nodes: Vec<NodeHash>,
         embedding_config: EmbeddingConfig,
     ) -> Result<HashSet<NodeHash>, full_source_code_embedding::Error> {
+        if self.ai_requests_blocked() {
+            return Err(anyhow!("AI requests to Warp's servers are disabled in settings").into());
+        }
         let input = SyncMerkleTreeInput {
             hashed_nodes: nodes.into_iter().map(Into::into).collect(),
             embedding_config: embedding_config.into(),
@@ -4955,6 +4991,9 @@ impl StoreClient for ServerApi {
         query: String,
         fragments: Vec<full_source_code_embedding::Fragment>,
     ) -> Result<Vec<full_source_code_embedding::Fragment>, full_source_code_embedding::Error> {
+        if self.ai_requests_blocked() {
+            return Err(anyhow!("AI requests to Warp's servers are disabled in settings").into());
+        }
         let variables = RerankFragmentsVariables {
             query,
             fragments: fragments.into_iter().map(Into::into).collect(),
@@ -4984,6 +5023,9 @@ impl StoreClient for ServerApi {
         root_hash: NodeHash,
         repo_metadata: RepoMetadata,
     ) -> Result<Vec<ContentHash>, full_source_code_embedding::Error> {
+        if self.ai_requests_blocked() {
+            return Err(anyhow!("AI requests to Warp's servers are disabled in settings").into());
+        }
         let variables = GetRelevantFragmentsVariables {
             query,
             root_hash: root_hash.into(),
@@ -5015,6 +5057,9 @@ impl StoreClient for ServerApi {
     async fn codebase_context_config(
         &self,
     ) -> Result<CodebaseContextConfig, full_source_code_embedding::Error> {
+        if self.ai_requests_blocked() {
+            return Err(anyhow!("AI requests to Warp's servers are disabled in settings").into());
+        }
         let variables = CodebaseContextConfigVariables {
             request_context: get_request_context(),
         };

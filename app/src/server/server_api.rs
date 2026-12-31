@@ -22,6 +22,7 @@ pub mod workspace;
 use std::ops::Deref;
 use std::path::Path;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use ::http::header::CONTENT_LENGTH;
@@ -71,7 +72,7 @@ use crate::ai::voice::transcribe::{TranscribeRequest, TranscribeResponse};
 use crate::auth::auth_manager::AuthManager;
 use crate::server::team_scope::RequestTeamScope;
 use crate::server::telemetry::TelemetryApi;
-use crate::settings::PrivacySettingsSnapshot;
+use crate::settings::{AISettings, PrivacySettingsSnapshot};
 use crate::{ChannelState, settings_view};
 
 pub const FETCH_CHANNEL_VERSIONS_TIMEOUT: std::time::Duration = Duration::from_secs(60);
@@ -200,6 +201,10 @@ pub enum AIApiError {
         "Grok subscription token could not be refreshed. Please try reconnecting your subscription."
     )]
     GrokSubscriptionTokenRefreshFailed,
+
+    /// Synthesized client-side when the user disabled AI requests to Warp's servers.
+    #[error("AI requests to Warp's servers are disabled in settings.")]
+    WarpServerAiDisabled,
 }
 
 impl From<http_client::ResponseError> for AIApiError {
@@ -344,6 +349,8 @@ impl AIApiError {
             // A failed Grok token refresh is a credential problem the user must
             // fix by reconnecting, so retrying or resuming won't help.
             AIApiError::GrokSubscriptionTokenRefreshFailed => false,
+            // The user turned these requests off, so no retry can succeed.
+            AIApiError::WarpServerAiDisabled => false,
             // By default, attempt recovery on error.
             _ => true,
         }
@@ -365,7 +372,8 @@ impl ErrorExt for AIApiError {
             AIApiError::QuotaLimit { .. }
             | AIApiError::ServerOverloaded
             | AIApiError::NoContextFound
-            | AIApiError::GrokSubscriptionTokenRefreshFailed => false,
+            | AIApiError::GrokSubscriptionTokenRefreshFailed
+            | AIApiError::WarpServerAiDisabled => false,
         }
     }
 }
@@ -449,6 +457,9 @@ pub struct ServerApi {
     // TODO(jeff): Make `TelemetryApi` another type of client, and move it off `ServerApi`.
     telemetry_api: TelemetryApi,
     last_server_time: Arc<Mutex<Option<ServerTime>>>,
+    /// Mirrors the `block_warp_server_ai_requests` setting for the request paths that run
+    /// without an `AppContext`.
+    ai_requests_blocked: Arc<AtomicBool>,
 }
 
 impl ServerApi {
@@ -518,7 +529,17 @@ impl ServerApi {
             last_server_time: Arc::new(Mutex::new(None)),
             session_message_task: Mutex::new(None),
             session_lifecycle_task: Mutex::new(None),
+            ai_requests_blocked: Arc::new(AtomicBool::new(false)),
         }
+    }
+
+    /// Whether AI requests to Warp's servers are refused.
+    pub fn ai_requests_blocked(&self) -> bool {
+        self.ai_requests_blocked.load(Ordering::Relaxed)
+    }
+
+    pub(crate) fn set_ai_requests_blocked(&self, blocked: bool) {
+        self.ai_requests_blocked.store(blocked, Ordering::Relaxed);
     }
 
     #[cfg(any(test, all(feature = "tui", feature = "test-util")))]
@@ -676,6 +697,9 @@ impl ServerApi {
         run_ids: &[String],
         since_sequence: i64,
     ) -> Result<http_client::EventSourceStream> {
+        if self.ai_requests_blocked() {
+            anyhow::bail!("AI requests to Warp's servers are disabled in settings");
+        }
         debug_assert!(!run_ids.is_empty(), "run_ids must not be empty");
         let auth_token = self
             .get_or_refresh_access_token()
@@ -711,6 +735,9 @@ impl ServerApi {
         include_self: bool,
         since_sequence: i64,
     ) -> Result<http_client::EventSourceStream> {
+        if self.ai_requests_blocked() {
+            anyhow::bail!("AI requests to Warp's servers are disabled in settings");
+        }
         debug_assert!(
             !ancestor_run_id.is_empty(),
             "ancestor_run_id must not be empty"
@@ -749,6 +776,9 @@ impl ServerApi {
         run_ids: &[String],
         since_sequence: i64,
     ) -> Result<http_client::EventSourceStream> {
+        if self.ai_requests_blocked() {
+            anyhow::bail!("AI requests to Warp's servers are disabled in settings");
+        }
         debug_assert!(!run_ids.is_empty(), "run_ids must not be empty");
         let auth_token = self
             .get_or_refresh_access_token()
@@ -799,6 +829,9 @@ impl ServerApi {
     where
         B: Serialize,
     {
+        if self.ai_requests_blocked() {
+            anyhow::bail!("AI requests to Warp's servers are disabled in settings");
+        }
         let auth_token = self
             .get_or_refresh_access_token()
             .await
@@ -840,6 +873,9 @@ impl ServerApi {
     where
         R: serde::de::DeserializeOwned,
     {
+        if self.ai_requests_blocked() {
+            anyhow::bail!("AI requests to Warp's servers are disabled in settings");
+        }
         let auth_token = self
             .get_or_refresh_access_token()
             .await
@@ -965,6 +1001,9 @@ impl ServerApi {
     where
         B: Serialize,
     {
+        if self.ai_requests_blocked() {
+            anyhow::bail!("AI requests to Warp's servers are disabled in settings");
+        }
         let auth_token = self
             .get_or_refresh_access_token()
             .await
@@ -1018,6 +1057,9 @@ impl ServerApi {
 
     /// Sends a DELETE request to a public API endpoint that returns no response body.
     async fn delete_public_api_unit(&self, path: &str) -> Result<()> {
+        if self.ai_requests_blocked() {
+            anyhow::bail!("AI requests to Warp's servers are disabled in settings");
+        }
         let auth_token = self
             .get_or_refresh_access_token()
             .await
@@ -1051,6 +1093,9 @@ impl ServerApi {
     where
         B: Serialize,
     {
+        if self.ai_requests_blocked() {
+            anyhow::bail!("AI requests to Warp's servers are disabled in settings");
+        }
         let auth_token = self
             .get_or_refresh_access_token()
             .await
@@ -1173,6 +1218,9 @@ impl ServerApi {
         team_scope: RequestTeamScope,
     ) -> Result<generate_ai_input_suggestions::GenerateAIInputSuggestionsResponseV2, AIApiError>
     {
+        if self.ai_requests_blocked() {
+            return Err(AIApiError::WarpServerAiDisabled);
+        }
         let auth_token = self.get_or_refresh_access_token().await?;
 
         let mut request_builder = self.base_client.http_client().post(format!(
@@ -1202,6 +1250,9 @@ impl ServerApi {
         request: &GetRelevantFiles,
         team_scope: RequestTeamScope,
     ) -> Result<GetRelevantFilesResponse, AIApiError> {
+        if self.ai_requests_blocked() {
+            return Err(AIApiError::WarpServerAiDisabled);
+        }
         let auth_token = self.get_or_refresh_access_token().await?;
 
         let mut request_builder = self.base_client.http_client().post(format!(
@@ -1232,6 +1283,9 @@ impl ServerApi {
         request: &GenerateAMQuerySuggestionsRequest,
         team_scope: RequestTeamScope,
     ) -> Result<generate_am_query_suggestions::GenerateAMQuerySuggestionsResponse, AIApiError> {
+        if self.ai_requests_blocked() {
+            return Err(AIApiError::WarpServerAiDisabled);
+        }
         let auth_token = self.get_or_refresh_access_token().await?;
 
         cfg_if::cfg_if! {
@@ -1271,6 +1325,9 @@ impl ServerApi {
         request: &PredictAMQueriesRequest,
         team_scope: RequestTeamScope,
     ) -> Result<PredictAMQueriesResponse, AIApiError> {
+        if self.ai_requests_blocked() {
+            return Err(AIApiError::WarpServerAiDisabled);
+        }
         let auth_token = self.get_or_refresh_access_token().await?;
         let mut request_builder = self.base_client.http_client().post(format!(
             "{}/ai/predict_am_queries",
@@ -1300,6 +1357,11 @@ impl ServerApi {
         request: &TranscribeRequest,
         team_scope: RequestTeamScope,
     ) -> Result<TranscribeResponse, TranscribeError> {
+        if self.ai_requests_blocked() {
+            return Err(TranscribeError::Other(anyhow!(
+                "AI requests to Warp's servers are disabled in settings"
+            )));
+        }
         let auth_token = self.get_or_refresh_access_token().await?;
 
         let mut request_builder = self
@@ -1486,6 +1548,21 @@ impl ServerApiProvider {
             iap_state,
             ctx,
         );
+        server_api.set_ai_requests_blocked(*AISettings::as_ref(ctx).block_warp_server_ai_requests);
+        log::info!(
+            "AI requests to Warp's servers are {}",
+            if server_api.ai_requests_blocked() {
+                "blocked"
+            } else {
+                "allowed"
+            }
+        );
+        ctx.subscribe_to_model(&AISettings::handle(ctx), |provider, settings, _, ctx| {
+            let blocked = *settings.as_ref(ctx).block_warp_server_ai_requests;
+            provider.server_api.set_ai_requests_blocked(blocked);
+            let state = if blocked { "blocked" } else { "allowed" };
+            log::info!("AI requests to Warp's servers are now {state}");
+        });
 
         ctx.spawn_stream_local(
             event_receiver,

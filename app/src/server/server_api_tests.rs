@@ -111,6 +111,19 @@ fn out_of_credits_429_wraps_quota_limit_and_stays_transient() {
 }
 
 #[test]
+fn blocked_ai_requests_never_reach_the_network() {
+    let api = ServerApi::new_for_test();
+    assert!(!api.ai_requests_blocked());
+    api.set_ai_requests_blocked(true);
+
+    let err = block_on(api.stream_agent_events(&["run-id".to_string()], 0))
+        .err()
+        .expect("a blocked AI request must fail");
+    assert!(err.to_string().contains("disabled in settings"));
+    assert!(!AIApiError::WarpServerAiDisabled.is_recoverable());
+}
+
+#[test]
 fn team_uid_header_value_includes_only_resolved_team_scope() {
     let team_uid = 7.into();
     let team_scope = RequestTeamScope::from_scope(&TeamContextForOperation::new_for_test(team_uid));

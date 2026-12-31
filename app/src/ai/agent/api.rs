@@ -29,6 +29,7 @@ use warp_core::user_preferences::GetUserPreferences;
 use warp_features::FeatureFlag;
 use warpui::{AppContext, EntityId, SingletonEntity as _};
 
+use super::local_agent::{self, LocalAgentTarget};
 use super::{AIAgentInput, MCPContext, MCPServer, RequestMetadata, ServerOutputId, Suggestions};
 #[cfg(not(target_family = "wasm"))]
 use crate::ai::agent_sdk::setup_observability::NativeFirstTurnSend;
@@ -189,6 +190,9 @@ pub struct RequestParams {
     pub parent_agent_id: Option<String>,
     /// The display name for this agent (e.g. "Agent 1"), assigned by the orchestrator.
     pub agent_name: Option<String>,
+    /// The custom endpoint model that serves this turn when AI requests to Warp's servers are
+    /// blocked.
+    pub local_agent_target: Option<LocalAgentTarget>,
 }
 
 pub type Event = Result<warp_multi_agent_api::ResponseEvent, Arc<AIApiError>>;
@@ -251,6 +255,7 @@ impl RequestParams {
             supported_tools_override: None,
             parent_agent_id: None,
             agent_name: None,
+            local_agent_target: None,
             #[cfg(not(target_family = "wasm"))]
             native_first_turn_send: None,
         }
@@ -465,6 +470,7 @@ impl RequestParams {
             supported_tools_override: request_input.supported_tools_override.clone(),
             parent_agent_id: None,
             agent_name: None,
+            local_agent_target: local_agent::resolve(app),
             #[cfg(not(target_family = "wasm"))]
             native_first_turn_send: None,
         }

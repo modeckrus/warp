@@ -574,6 +574,9 @@ impl ServerApi {
         task_id: &AmbientAgentTaskId,
         path: &str,
     ) -> Result<http_client::Response> {
+        if self.ai_requests_blocked() {
+            anyhow::bail!("AI requests to Warp's servers are disabled in settings");
+        }
         let auth_token = self
             .get_or_refresh_access_token()
             .await
@@ -607,6 +610,9 @@ impl ServerApi {
         &self,
         lines: &[String],
     ) -> Result<computer_use_mcp::NarrationResponse> {
+        if self.ai_requests_blocked() {
+            anyhow::bail!("AI requests to Warp's servers are disabled in settings");
+        }
         use futures::StreamExt;
         anyhow::ensure!(
             warp_features::FeatureFlag::ComputerUseNarration.is_enabled(),
@@ -657,6 +663,9 @@ impl ServerApi {
     where
         B: serde::Serialize,
     {
+        if self.ai_requests_blocked() {
+            anyhow::bail!("AI requests to Warp's servers are disabled in settings");
+        }
         let auth_token = self
             .get_or_refresh_access_token()
             .await

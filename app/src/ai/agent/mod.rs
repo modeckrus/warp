@@ -8,6 +8,7 @@ pub(crate) mod base_user_query;
 pub(crate) mod comment;
 pub(crate) mod icons;
 pub(crate) mod linearization;
+pub(crate) mod local_agent;
 pub(crate) mod redaction;
 pub(crate) mod request_metadata;
 pub(crate) mod task;
@@ -976,6 +977,7 @@ impl From<&Arc<AIApiError>> for RenderableAIError {
             | AIApiError::NoContextFound
             | AIApiError::ErrorStatus(_, _)
             | AIApiError::Other(_)
+            | AIApiError::WarpServerAiDisabled
             | AIApiError::Stream { .. } => Self::Other {
                 error_message: format!("Request failed with error: {value:?}"),
                 will_attempt_resume: false,

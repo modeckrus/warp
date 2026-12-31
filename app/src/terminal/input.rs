@@ -7345,7 +7345,10 @@ impl Input {
 
         // Don't generate any next command suggestions if there is no internet.
         // This is needed to prevent generating history-based suggestions.
-        if !NetworkStatus::as_ref(ctx).is_online() {
+        // A custom endpoint can be reachable without general internet access.
+        if !NetworkStatus::as_ref(ctx).is_online()
+            && !crate::ai::predict::custom_endpoint_next_command::is_enabled(ctx)
+        {
             return;
         }
 
